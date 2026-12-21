@@ -12,6 +12,7 @@ package org.openmrs.aop;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
+import org.aspectj.lang.annotation.Pointcut;
 import org.openmrs.OpenmrsObject;
 import org.openmrs.aop.event.PurgeServiceEvent;
 import org.openmrs.aop.event.RetireServiceEvent;
@@ -21,7 +22,6 @@ import org.openmrs.aop.event.UnvoidServiceEvent;
 import org.openmrs.aop.event.VoidServiceEvent;
 import org.openmrs.event.EntityEvent;
 import org.openmrs.event.EventPublisher;
-import org.springframework.aop.support.AopUtils;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
@@ -56,11 +56,25 @@ public class OpenmrsServiceEventAdvice {
 	public OpenmrsServiceEventAdvice(EventPublisher eventPublisher) {
 		this.eventPublisher = eventPublisher;
 	}
+
+	/**
+	 * Matches OpenmrsService implementations, but not proxies of them such as those created by
+	 * TransactionProxyFactoryBean. Wrapping such a proxy in another one would publish events twice, and
+	 * would make advice added with {@link org.openmrs.api.context.Context#addAdvice} run before
+	 * authorization and validation, and outside the transaction.
+	 * <p>
+	 * The exclusion must use <code>within</code>. Spring ignores the negation in
+	 * <code>!target(..)</code> when deciding which beans to proxy, so it would match the proxies and
+	 * not the implementations.
+	 */
+	@Pointcut("target(org.openmrs.api.OpenmrsService) && !within(org.springframework.aop.SpringProxy+)")
+	private void openmrsService() {
+	}
 	
     /**
      * This intercepts method executions starting with "save" on OpenmrsService.
      */
-    @Around("(execution(* *.save*(..)) || execution(* *.create*(..))) && target(org.openmrs.api.OpenmrsService)")
+    @Around("(execution(* *.save*(..)) || execution(* *.create*(..))) && openmrsService()")
     public Object interceptSaveOrCreate(ProceedingJoinPoint pjp) throws Throwable {
 		return intercept(pjp, SaveServiceEvent::new);
     }
@@ -68,7 +82,7 @@ public class OpenmrsServiceEventAdvice {
 	/**
 	 * This intercepts method executions starting with "void" on OpenmrsService.
 	 */
-	@Around("execution(* *.void*(..)) && target(org.openmrs.api.OpenmrsService)")
+	@Around("execution(* *.void*(..)) && openmrsService()")
 	public Object interceptVoid(ProceedingJoinPoint pjp) throws Throwable {
 		return intercept(pjp, VoidServiceEvent::new);
 	}
@@ -76,7 +90,7 @@ public class OpenmrsServiceEventAdvice {
 	/**
 	 * This intercepts method executions starting with "unvoid" on OpenmrsService.
 	 */
-	@Around("execution(* *.unvoid*(..)) && target(org.openmrs.api.OpenmrsService)")
+	@Around("execution(* *.unvoid*(..)) && openmrsService()")
 	public Object interceptUnvoid(ProceedingJoinPoint pjp) throws Throwable {
 		return intercept(pjp, UnvoidServiceEvent::new);
 	}
@@ -84,7 +98,7 @@ public class OpenmrsServiceEventAdvice {
 	/**
 	 * This intercepts method executions starting with "retire" on OpenmrsService.
 	 */
-	@Around("execution(* *.retire*(..)) && target(org.openmrs.api.OpenmrsService)")
+	@Around("execution(* *.retire*(..)) && openmrsService()")
 	public Object interceptRetire(ProceedingJoinPoint pjp) throws Throwable {
 		return intercept(pjp, RetireServiceEvent::new);
 	}
@@ -92,7 +106,7 @@ public class OpenmrsServiceEventAdvice {
 	/**
 	 * This intercepts method executions starting with "unretire" on OpenmrsService.
 	 */
-	@Around("execution(* *.unretire*(..)) && target(org.openmrs.api.OpenmrsService)")
+	@Around("execution(* *.unretire*(..)) && openmrsService()")
 	public Object interceptUnretire(ProceedingJoinPoint pjp) throws Throwable {
 		return intercept(pjp, UnretireServiceEvent::new);
 	}
@@ -100,18 +114,12 @@ public class OpenmrsServiceEventAdvice {
 	/**
 	 * This intercepts method executions starting with "purge" on OpenmrsService.
 	 */
-	@Around("execution(* *.purge*(..)) && target(org.openmrs.api.OpenmrsService)")
+	@Around("execution(* *.purge*(..)) && openmrsService()")
 	public Object interceptPurge(ProceedingJoinPoint pjp) throws Throwable {
 		return intercept(pjp, PurgeServiceEvent::new);
 	}
 	
 	private Object intercept(ProceedingJoinPoint pjp, Function<OpenmrsObject, EntityEvent<?>> eventProducer) throws Throwable {
-		// Do not apply to proxies created by TransactionProxyFactoryBean (legacy) in addition to transactional advice so
-		// that events are not emitted twice.
-		if (AopUtils.isAopProxy(pjp.getTarget())) {
-			return pjp.proceed();
-		}
-
 		getOpenmrsObjectArgument(pjp)
 			.ifPresent(object -> eventPublisher.publishEvent(eventProducer.apply(object)));
 		return pjp.proceed();
