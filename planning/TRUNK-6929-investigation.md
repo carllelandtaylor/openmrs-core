@@ -1,6 +1,6 @@
 # Implementation Plan: Run module advice after authorization and validation again on 2.9.x
 
-**Status:** Investigation finished except for one outstanding report on fix B. Waiting for a decision between the fixes. The implementation steps are not written yet.
+**Status:** Fix A chosen and implemented on 2026-12-21. The check on a running server is still to do.
 **Requirements and specs:** https://openmrs.atlassian.net/browse/TRUNK-6929
 **Base branch:** `2.9.x`
 **Created:** 2026-12-21
@@ -112,7 +112,7 @@ The aspect already skips publishing when its target is a proxy (`AopUtils.isAopP
 
 | Decision | Options Considered | Chosen | Rationale |
 |----------|-------------------|--------|-----------|
-| How to restore the order | A, B, C, D, C2 below | **Undecided. A is recommended.** | See "Recommendation" |
+| How to restore the order | A, B, C, D, C2 below | **A** | See "Recommendation" |
 
 ### The candidates
 
@@ -192,13 +192,34 @@ A search of the default branches in the `openmrs` GitHub organization found one 
 
 ---
 
+## Steps
+
+### Step 1: Stop core's service event aspect from matching service proxies
+
+**Repo(s):** openmrs-core
+
+**Goal:** Module advice runs after authorization and validation, inside the service's transaction, and service events are published as before.
+
+**Changes:**
+- `api/src/main/java/org/openmrs/aop/OpenmrsServiceEventAdvice.java`: add a shared `@Pointcut` that matches `OpenmrsService` implementations but not Spring proxies, use it in all six `@Around` expressions, and remove the `isAopProxy` check.
+- Add these tests in `api/src/test/java/org/openmrs/aop/`: `ModuleAdviceOrderTest`, `ServiceProxyTargetTest`, `ModuleAdviceRegistrationTest` and `ServiceEventPublishingTest`.
+
+**Validation:**
+- [x] The four new test classes pass with the change
+- [x] `ModuleAdviceOrderTest` and `ServiceProxyTargetTest` fail without the change
+
 ## Commits
 
-To be written after a solution is chosen.
+1. `TRUNK-6929: Run module advice after authorization again`
 
 ## Verification Coverage
 
-To be written after a solution is chosen.
+| Domain | Expertise | Criterion | Verification |
+|---|---|---|---|
+| Spring AOP pointcuts and proxies | high | Module advice runs in its 2.8.x place | automated |
+| Spring AOP pointcuts and proxies | high | Service events are published once, inside the transaction | automated |
+| Outbox | medium | Outbox events still work | automated (`OutboxEventIT`) |
+| OpenMRS modules | medium | OpenMRS starts and works with real modules | manual-described |
 
 ## Risks
 
@@ -208,7 +229,10 @@ To be written after a solution is chosen.
 
 ## Test Plan
 
-- [ ] New tests for the order and for service events pass
-- [ ] Existing event tests pass, including `OutboxEventIT`
-- [ ] All project tests pass: `mvn test`
-- [ ] Build succeeds: `mvn clean package`
+- [x] Full `api` suite passes: `mvn -pl api -am test`
+- [x] `OutboxEventIT` passes: `mvn -pl api -am test -Dtest=OutboxEventIT -Dsurefire.failIfNoSpecifiedTests=false`
+- [x] `web` tests have no failures that the base branch does not have: `mvn -pl web -am test`
+- [x] Build succeeds: `mvn package -DskipTests`
+- [ ] Manual verification on a running server with the reference application's modules:
+  - [ ] OpenMRS and its modules start
+  - [ ] Module advice runs inside the transaction, after authorization
