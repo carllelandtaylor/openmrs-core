@@ -1,6 +1,6 @@
 # Implementation Plan: Run module advice after authorization and validation again on 2.9.x
 
-**Status:** Investigation in progress. No solution has been chosen, and the implementation steps are not written yet.
+**Status:** Investigation finished except for one outstanding report on fix B. Waiting for a decision between the fixes. The implementation steps are not written yet.
 **Requirements and specs:** https://openmrs.atlassian.net/browse/TRUNK-6929
 **Base branch:** `2.9.x`
 **Created:** 2026-12-21
@@ -112,30 +112,83 @@ The aspect already skips publishing when its target is a proxy (`AopUtils.isAopP
 
 | Decision | Options Considered | Chosen | Rationale |
 |----------|-------------------|--------|-----------|
-| How to restore the order | A, B, C, D below | **Undecided** | Waiting for the investigations |
+| How to restore the order | A, B, C, D, C2 below | **Undecided. A is recommended.** | See "Recommendation" |
 
-### Candidate solutions being investigated
+### The candidates
 
-Each is being prototyped separately. None has reported results yet.
+**A. Narrow the aspect's pointcuts so they skip proxies.** One file, `OpenmrsServiceEventAdvice.java`.
 
-- **A. Narrow the aspect's pointcuts** so they don't match `TransactionProxyFactoryBean` proxies, and Spring creates no extra proxy.
-  - Question: does adding `&& !target(org.springframework.aop.framework.Advised)` work, or does Spring handle the negation in a way that stops events being published? Other ways to write the exclusion are being compared.
-- **B. Replace the `@Aspect` with a plain Spring advisor** and remove the autoproxy line, which returns to the proxy setup 2.8.x had.
-  - Questions: advisor ordering, beans created too early, and whether any module relies on core turning on `@Aspect` support.
-- **C. Stop Spring wrapping `TransactionProxyFactoryBean` proxies for any aspect**, including aspects that modules define.
-  - Questions: how to replace Spring's automatic proxy creator reliably, and whether modules depend on the wrapping.
-- **D. Leave the proxies as they are and have `ServiceContext` add module advice to the inner proxy.**
-  - Questions: removing advice, replaced services, services without a `TransactionProxyFactoryBean`, and callers that cast a service to `Advised`.
+```java
+@Pointcut("target(org.openmrs.api.OpenmrsService) && !within(org.springframework.aop.SpringProxy+)")
+```
+
+- Core's aspect no longer matches the `TransactionProxyFactoryBean` proxies, so it causes no extra proxy. The `isAopProxy` check is no longer needed.
+- `&& !target(org.springframework.aop.framework.Advised)` must **not** be used. In Spring 5.3.39 the negation is ignored when deciding which beans to proxy, so the bug remains and service events stop being published, with no error.
+- Limit: an aspect defined by a module that matches a core service still causes the extra proxy for that service.
+
+**B. Replace the `@Aspect` with a plain Spring advisor and remove the autoproxy line.** Returns to the proxy setup 2.8.x had.
+
+- Rewrites `OpenmrsServiceEventAdvice`, adds an advisor class, and looks up `EventPublisher` lazily to avoid creating beans too early.
+- Has the same limit as A for a module that turns on aspect support itself.
+- `master` would still use `@EnableAspectJAutoProxy`, so the branches would differ.
+
+**C. Stop Spring's automatic proxy creator from wrapping `TransactionProxyFactoryBean` proxies, for any aspect.** One new class (a `BeanFactoryPostProcessor`) and one bean definition.
+
+- The only candidate, apart from the rejected C2, that also covers aspects defined by modules.
+- Replaces the class of Spring's internal automatic proxy creator at startup.
+- An aspect that matches only the service proxy, such as `bean(visitService)`, stops running with no error.
+
+**D. Add module advice to the inner proxy in `ServiceContext`. Rejected.** The extra proxy stays, so code that unwraps a service still gets a proxy instead of the implementation.
+
+**C2. Mark the service definitions as synthetic. Rejected.** It is small, but reportedly turns off all of Spring's post-processing for those beans, not only the wrapping. It also misses services that are not top-level bean definitions. It failed the test for a service a module declares; that test registers its service after startup, so it may not represent a real module.
+
+### Test results
+
+Run with the final test files.
+
+| | No fix | A | B | C | D | C2 |
+|---|---|---|---|---|---|---|
+| Advice order and transaction (12) | 0 pass | 12 | 12 | 12 | 12 | 11 |
+| Finding a service's implementation (2) | 0 pass | 2 | 2 | 2 | 0 | 2 |
+| Adding and removing advice (4) | 4 | 4 | 4 | 4 | 4 | 4 |
+| Service events (66) | 66 | 66 | 66 | 66 | 66 | 66 |
+| `OutboxEventIT` (4) | 4 | 4 | 4 | 4 | 4 | 4 |
+| Full `api` suite (6,088 run, 43 skipped) | not run | 0 failures | 0 failures | 0 failures | not run | 1 failure |
+
+The order and implementation tests pass on 2.8.x, so they describe the old behaviour.
+
+### Modules that define aspects
+
+A search of the default branches in the `openmrs` GitHub organization found one module with `@Aspect` classes: https://github.com/openmrs/openmrs-module-auditlogweb
+
+- Its aspects match methods of core services including `PatientService`, `EncounterService`, `ObsService`, `OrderService`, `UserService` and `VisitService`.
+- It turns on aspect support in its own `moduleApplicationContext.xml`, so it does not depend on core doing so.
+- From reading its source, installing it should cause the extra proxy on those services with A or B, and also on 2.8.x. Only C should prevent that. This has not been tested with the real module.
+
+### Recommendation
+
+**Use A for this ticket.** It restores the 2.8.x order for everything core causes, is the smallest change to newly added code, and should be easy to apply to `master`, which has the same aspect. B gives no practical benefit over A for the modules found. C is the stronger protection, but it goes further than restoring 2.8.x and can silently stop some module aspects, so it is better proposed separately if the maintainers want it.
 
 ## Investigation results
 
-To be filled in:
+- 22 core services are affected: Administration, Alert, Cohort, Concept, Condition, Datatype, Diagnosis, Encounter, Form, HL7, Location, MedicationDispense, Obs, Order, OrderSet, Patient, Person, ProgramWorkflow, Provider, Scheduler, User and Visit. Message, MessageSource and Serialization are not.
+- Services that modules declare with `TransactionProxyFactoryBean` are affected too.
+- Problems found beyond the ticket:
+  - An advisor whose pointcut matches annotations on the implementation class never runs, with no error.
+  - Advice is given a proxy as its target instead of the implementation, and unwrapping a service returns another proxy.
+  - Required data, such as `voidedBy`, is not set yet when advice runs.
 
-- [ ] Tests that show the wrong order and the transaction problems, for every affected core service, and that pass on 2.8.x
-- [ ] Tests that protect the behaviour listed above
-- [ ] Results for A, B, C and D against all of those tests
-- [ ] Any other problems found
-- [ ] Whether `master` is affected
+### Not part of this fix
+
+- A service that a module wraps as a bare object, not a Spring bean, publishes no service events. This is so with and without fix A.
+- Replacing a service while OpenMRS is running probably loses the advice modules added to it. This was found by reading `ServiceContext.moveAddedAOP`, has not been tested, and is the same in 2.8.x.
+- 11 tests in the `web` module failed locally with and without the fixes. The cause is unknown.
+
+### Not verified yet
+
+- A running server with real modules
+- Whether `master` is affected
+- A module started or stopped while the server is running
 
 ---
 
@@ -149,7 +202,8 @@ To be written after a solution is chosen.
 
 ## Risks
 
-- A fix could stop service events without any error, which would also stop outbox listeners for them. The event tests must run against every candidate.
+- A fix could stop service events without any error, which would also stop outbox listeners for them. The new event tests catch this.
+- The tests require the part of module advice before `proceed()` to run before the event is published. That is the current order, but nobody has stated that it is intended.
 - Modules can define services and aspects in ways core's tests do not cover.
 
 ## Test Plan
