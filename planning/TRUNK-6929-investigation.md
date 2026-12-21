@@ -1,6 +1,6 @@
 # Implementation Plan: Run module advice after authorization and validation again on 2.9.x
 
-**Status:** Fix A chosen and implemented on 2026-12-21. The check on a running server is still to do.
+**Status:** Fix A chosen and implemented on 2026-12-21. All checks in the Test Plan are done.
 **Requirements and specs:** https://openmrs.atlassian.net/browse/TRUNK-6929
 **Base branch:** `2.9.x`
 **Created:** 2026-12-21
@@ -186,11 +186,21 @@ A search of the default branches in the `openmrs` GitHub organization found one 
 
 ### Not verified yet
 
-- A running server with real modules
 - Whether `master` is affected
 - A module started or stopped while the server is running
 
 ---
+
+### Running server
+
+Checked on 2026-12-21 with the reference application's 32 modules and the same database, first with the image's unfixed core and then with this fix. A debugger stopped inside the `patientflags` module's advice and listed its callers.
+
+| Request | Without the fix | With the fix |
+|---|---|---|
+| Read an encounter without logging in | 401, but the advice ran | 401, and the advice did not run |
+| Save an observation as an admin | Saved; advice ran outside the transaction | Saved; advice ran inside the transaction |
+
+All 32 modules started with the fix.
 
 ## Steps
 
@@ -233,6 +243,6 @@ A search of the default branches in the `openmrs` GitHub organization found one 
 - [x] `OutboxEventIT` passes: `mvn -pl api -am test -Dtest=OutboxEventIT -Dsurefire.failIfNoSpecifiedTests=false`
 - [x] `web` tests have no failures that the base branch does not have: `mvn -pl web -am test`
 - [x] Build succeeds: `mvn package -DskipTests`
-- [ ] Manual verification on a running server with the reference application's modules:
-  - [ ] OpenMRS and its modules start
-  - [ ] Module advice runs inside the transaction, after authorization
+- [x] Manual verification on a running server with the reference application's modules:
+  - [x] OpenMRS and its modules start
+  - [x] Module advice runs inside the transaction, after authorization
